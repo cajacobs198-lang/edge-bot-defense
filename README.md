@@ -1,5 +1,7 @@
 # Edge bot defense that knows your funnel
 
+[![CI](https://github.com/cajacobs198-lang/edge-bot-defense/actions/workflows/ci.yml/badge.svg)](https://github.com/cajacobs198-lang/edge-bot-defense/actions/workflows/ci.yml)
+
 A Cloudflare Worker that sits in front of a B2B marketing site. It keeps bots out
 of the CRM, trials and pricing pages without blocking the buyers the go-to-market
 team is trying to reach.
