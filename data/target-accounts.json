@@ -1,0 +1,20 @@
+[
+  {
+    "name": "Acme Corp",
+    "domain": "acme.com",
+    "tier": 1,
+    "ipRanges": ["203.0.113.0/24", "2001:db8:ace::/48"],
+    "extraDomains": ["acme.co.uk"]
+  },
+  {
+    "name": "Globex",
+    "domain": "globex.com",
+    "tier": 2,
+    "asns": [64500]
+  },
+  {
+    "name": "Initech",
+    "domain": "initech.com",
+    "tier": 3
+  }
+]

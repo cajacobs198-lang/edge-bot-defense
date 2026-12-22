@@ -1,0 +1,18 @@
+{
+  // Type-checks the Worker source against the Workers runtime types.
+  // Tests run on Node's built-in type stripping (`npm test`) and are kept out
+  // of this config, because Node and Workers type definitions clash.
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "es2022",
+    "moduleResolution": "bundler",
+    "lib": ["es2022"],
+    "types": ["@cloudflare/workers-types"],
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true
+  },
+  "include": ["src"]
+}

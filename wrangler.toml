@@ -1,0 +1,33 @@
+name = "edge-bot-defense"
+main = "src/worker.ts"
+compatibility_date = "2025-12-01"
+
+# Run in front of your marketing site. Replace with your zone and the paths to cover.
+routes = [
+  { pattern = "www.example.com/*", zone_name = "example.com" }
+]
+
+[vars]
+POLICY_MODE = "shadow"          # switch to "enforce" after tuning
+BLOCK_CONTACT = "sales@example.com"
+
+# Target accounts, reverse-IP cache, alert dedupe.
+[[kv_namespaces]]
+binding = "KV"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# Workers rate limiting binding: per IP per funnel stage.
+# Check the current Cloudflare docs for this block's syntax before deploying.
+[[ratelimits]]
+name = "FUNNEL_LIMITER"
+namespace_id = "1001"
+  [ratelimits.simple]
+  limit = 20
+  period = 60
+
+[observability]
+enabled = true
+
+# Secrets (set with `npx wrangler secret put NAME`):
+#   TURNSTILE_SITE_KEY, TURNSTILE_SECRET, CLEARANCE_SECRET,
+#   REVERSE_IP_URL, REVERSE_IP_KEY, ALERT_WEBHOOK_URL
