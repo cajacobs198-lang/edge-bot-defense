@@ -6,6 +6,19 @@ A Cloudflare Worker that sits in front of a B2B marketing site. It keeps bots ou
 of the CRM, trials and pricing pages without blocking the buyers the go-to-market
 team is trying to reach.
 
+**Reject junk without revealing the security decision.** Optional silent lead
+intake gives legitimate, quarantined and blocked form submissions the same
+`202 Accepted` response. The CRM receives legitimate and reviewable leads;
+high-confidence junk never reaches it. Risk scores and detection reasons remain
+internal.
+
+## Key capabilities
+
+- Funnel-aware policies for conversion, pricing, content and integration routes.
+- Target-account protection and Slack alerts for suspicious activity involving buyers.
+- Silent lead intake with uniform public receipts and internal-only diagnostics.
+- Quarantine routing, Turnstile verification and shadow-mode calibration.
+
 ## The problem
 
 Bot traffic costs a B2B company in three ways: fake signups burn trial credits,
@@ -98,11 +111,21 @@ request ──► stage (routes in src/policy.ts)
   per account, stage and day. This is the feedback loop that keeps it from quietly
   costing you pipeline.
 
-## Silent lead intake (optional)
+## Silent lead intake: conceal the outcome of bot screening
 
 On explicitly configured lead-form POST endpoints, enforce mode can return the
 same public receipt for a clean submission, a quarantined submission and a
-high-confidence bot block:
+high-confidence bot block. Explicit rejection responses give automated callers
+feedback about the screening decision. A uniform receipt removes that direct
+feedback without sacrificing internal visibility.
+
+| Classification | Public response | Internal disposition |
+|---|---|---|
+| Legitimate / tagged | 202 Accepted | Forwarded for normal processing |
+| Suspicious | 202 Accepted | Forwarded with review flag |
+| High-confidence junk | 202 Accepted | Blocked before reaching the origin |
+
+For successful origin delivery or an intentional block, the edge returns:
 
 ```http
 HTTP/1.1 202 Accepted
@@ -130,8 +153,12 @@ Enable only after the form UI can consume the JSON receipt and the origin
 implements the routing and acceptance contract. In `wrangler.toml`:
 
 ```toml
+[vars]
+POLICY_MODE = "enforce"
 SILENT_LEAD_PATHS = "/demo,/contact,/api/leads"
 ```
+
+Merge these settings into the existing `[vars]` section rather than adding a second one.
 
 Paths are exact matches (query strings do not affect the match), must already
 be classified as conversion POSTs, and take effect only in enforce mode.
@@ -216,7 +243,10 @@ npm test
 3. **Enforce in steps.** Set `POLICY_MODE = "enforce"`. Start with `content` and
    `high_intent` only (raise the `conversion` thresholds to 101 at first), then
    enable conversion.
-4. **Keep watching the alerts.** A rising number of target-account friction alerts
+4. **Enable silent lead intake selectively.** Confirm the form UI accepts the JSON
+   receipt, the origin returns 2xx only after acceptance, and the CRM routes review
+   leads away from automation. Configure `SILENT_LEAD_PATHS` only for those endpoints.
+5. **Keep watching the alerts.** A rising number of target-account friction alerts
    after a campaign means something needs tuning.
 
 ## Limits
@@ -253,7 +283,7 @@ and route isolation. CI runs all three commands on every push.
 src/engine.ts       decision logic (pure, portable to other edge platforms)
 src/accounts.ts     target-account matching: CIDR v4/v6, ASN, domains
 src/policy.ts       routes, thresholds, ASN and email-domain lists
-src/worker.ts       Cloudflare adapter: signals, challenge, headers, alerts
+src/worker.ts       Cloudflare adapter: signals, challenge, headers, alerts, silent receipts
 test/               engine, account and Worker tests
 data/               sample target-account list
 ```
