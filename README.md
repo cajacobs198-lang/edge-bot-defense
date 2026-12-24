@@ -49,9 +49,10 @@ x-edge-account-tier:  1
 x-edge-reasons:       +60 honeypot field filled; -30 target account Acme Corp (tier 1, via ip_range)
 ```
 
-An anonymous datacenter bot doing the same thing scores 100 and gets a 403. The
-Acme submission reaches the CRM marked for review, and a Slack alert goes out
-so someone can follow up fast.
+An anonymous datacenter bot doing the same thing scores 100 and is blocked (403
+by default, or a generic receipt on a silent lead endpoint). The Acme submission
+reaches the CRM marked for review, and a Slack alert goes out so someone can
+follow up fast.
 
 ## How it decides
 
@@ -75,7 +76,7 @@ request ──► stage (routes in src/policy.ts)
 | `tag` | forwarded with risk headers | nothing |
 | `quarantine` | forwarded, `x-edge-lead-quality: review`; the CRM routes it to review, not straight into sequences | nothing |
 | `challenge` | Turnstile page, then a 12-hour clearance cookie tied to their IP | one click |
-| `block` | 403 with a contact address | block message |
+| `block` | not forwarded | block message, or generic receipt on a configured silent lead endpoint |
 
 **GTM rules built into the engine** (`src/engine.ts`):
 
@@ -96,6 +97,51 @@ request ──► stage (routes in src/policy.ts)
 - **Every friction event on a target account sends a Slack alert,** deduplicated
   per account, stage and day. This is the feedback loop that keeps it from quietly
   costing you pipeline.
+
+## Silent lead intake (optional)
+
+On explicitly configured lead-form POST endpoints, enforce mode can return the
+same public receipt for a clean submission, a quarantined submission and a
+high-confidence bot block:
+
+```http
+HTTP/1.1 202 Accepted
+Content-Type: application/json
+Cache-Control: no-store
+
+{"message":"Submission received."}
+```
+
+- **Allow / tag:** the origin receives the request with normal routing headers.
+- **Quarantine:** the origin receives the request with `x-edge-lead-quality: review`.
+  The CRM must retain it for review and suppress automatic sequences.
+- **Block:** the edge records its decision but does not forward the junk or
+  retain the form payload. The public receipt does not disclose the block.
+
+The edge generates the receipt itself rather than relaying origin bodies,
+headers, cookies or redirects. For forwarded requests it waits for a 2xx origin
+response; non-2xx responses and fetch errors produce a generic 503 and internal
+delivery-failure log. This avoids pretending a real submission was received
+during an outage. The origin must return 2xx only after it has accepted the
+submission; redirects and synchronous form-validation responses are not
+supported by this receipt contract.
+
+Enable only after the form UI can consume the JSON receipt and the origin
+implements the routing and acceptance contract. In `wrangler.toml`:
+
+```toml
+SILENT_LEAD_PATHS = "/demo,/contact,/api/leads"
+```
+
+Paths are exact matches (query strings do not affect the match), must already
+be classified as conversion POSTs, and take effect only in enforce mode.
+Leave this setting unset to retain existing behavior. Do not use it for
+authentication, account creation, trials, payments, or workflows requiring a
+specific synchronous result. Shadow mode and other routes are unchanged.
+
+This is response normalization, not a guarantee of indistinguishability:
+origin latency, outages, follow-up messages and other downstream effects can
+still reveal differences. It does not implement a durable asynchronous queue.
 
 ## Headers your origin and CRM receive
 
@@ -190,15 +236,16 @@ npm test
 ## Testing
 
 ```bash
-npm test          # 26 tests: engine scenarios, account matching, Worker end to end
+npm test          # engine scenarios, account matching, Worker end to end
 npm run typecheck # tsc against the Workers runtime types
 npm run build     # wrangler dry-run: bundles and validates wrangler.toml
 ```
 
 The Worker tests run the real handler with KV, the rate limiter, Turnstile and the
 origin mocked. They cover header stripping, alert deduplication, shadow versus
-enforce mode, and the challenge flow, including cookie replay from another IP and
-an open-redirect attempt. CI runs all three commands on every push.
+enforce mode, the challenge flow (including cookie replay from another IP and
+an open-redirect attempt), and silent lead receipt parity, delivery failures,
+and route isolation. CI runs all three commands on every push.
 
 ## Files
 

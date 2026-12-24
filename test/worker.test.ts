@@ -13,6 +13,7 @@ const CHROME = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) Chrome/131.0 Safari
 let store: Map<string, string>;
 let originHits: Request[];
 let alerts: string[];
+let originResponse: () => Response;
 const realFetch = globalThis.fetch;
 
 function makeKV() {
@@ -72,6 +73,7 @@ beforeEach(() => {
   store = new Map([['target_accounts', accountsJson]]);
   originHits = [];
   alerts = [];
+  originResponse = () => new Response('origin ok');
   mock.method(console, 'log', () => {});
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -81,7 +83,7 @@ beforeEach(() => {
     }
     if (url.includes('turnstile/v0/siteverify')) return Response.json({ success: true });
     originHits.push(input as Request);
-    return new Response('origin ok');
+    return originResponse();
   }) as typeof fetch;
 });
 
@@ -185,4 +187,65 @@ test('challenge flow: Turnstile, IP-bound clearance cookie, no open redirect', a
 
   const redirect = await run(verify('//evil.example'), env);
   assert.equal(redirect.headers.get('location'), '/');
+});
+
+
+test('silent lead mode: clean, quarantined and blocked submissions have identical public receipts', async () => {
+  const env = makeEnv({ SILENT_LEAD_PATHS: '/demo, /api/leads' });
+  originResponse = () => new Response('private CRM result', {
+    status: 201, headers: { 'x-edge-risk': '60', 'set-cookie': 'internal=1', 'x-origin-debug': 'private' },
+  });
+  const elapsed = String(Date.now() - 20_000);
+  const clean = await run(demoForm({ email: 'jane@acme.com', _rendered_at: elapsed }, '203.0.113.10'), env);
+  const review = await run(demoForm({ email: 'sam@acme.com', website: 'autofill', _rendered_at: elapsed }, '203.0.113.11'), env);
+  const junk = await run(demoForm({ email: 'x@mailinator.com', website: 'spam', _rendered_at: elapsed }, '198.51.100.5'), env);
+  for (const response of [clean, review, junk]) {
+    assert.equal(response.status, 202);
+    assert.deepEqual(await response.json(), { message: 'Submission received.' });
+    assert.deepEqual([...response.headers], [...clean.headers]);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('x-edge-risk'), null);
+    assert.equal(response.headers.get('set-cookie'), null);
+    assert.equal(response.headers.get('x-origin-debug'), null);
+  }
+  assert.equal(originHits.length, 2);
+  assert.equal(edgeHeaders(originHits[0])['x-edge-lead-quality'], 'good');
+  assert.equal(edgeHeaders(originHits[1])['x-edge-lead-quality'], 'review');
+  assert.equal(alerts.length, 1);
+});
+
+test('silent lead mode: real delivery failures return a generic 503, not a false receipt', async () => {
+  const env = makeEnv({ SILENT_LEAD_PATHS: '/demo' });
+  mock.method(console, 'error', () => {});
+  const form = () => demoForm({ email: 'jane@acme.com', _rendered_at: String(Date.now() - 20_000) }, '203.0.113.10');
+  for (const failure of [
+    () => new Response('private stack trace', { status: 500, headers: { 'x-edge-risk': '0' } }),
+    () => new Response(null, { status: 303, headers: { location: '/internal' } }),
+    () => { throw new Error('private connection error'); },
+  ]) {
+    originResponse = failure;
+    const res = await run(form(), env);
+    assert.equal(res.status, 503);
+    assert.deepEqual(await res.json(), { message: 'Unable to process submission. Please try again later.' });
+    assert.equal(res.headers.get('x-edge-risk'), null);
+    assert.equal(res.headers.get('location'), null);
+  }
+  assert.equal(originHits.length, 3);
+  assert.equal(originHits[0].redirect, 'manual');
+});
+
+test('silent lead mode is exact-path, enforce-only and leaves other routes unchanged', async () => {
+  const fields = { email: 'x@mailinator.com', website: 'spam' };
+  const env = makeEnv({ SILENT_LEAD_PATHS: '/demo' });
+  const post = (path: string) => new Request('https://www.example.com' + path, {
+    method: 'POST', headers: { 'cf-connecting-ip': '198.51.100.5', 'user-agent': CHROME,
+      'accept-language': 'en-US', 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(fields),
+  });
+  assert.equal((await run(post('/demo/other'), env)).status, 403);
+  assert.equal((await run(post('/signup'), env)).status, 403);
+  assert.equal((await run(post('/trial'), env)).status, 403);
+  assert.equal((await run(post('/demo'), makeEnv({ SILENT_LEAD_PATHS: '/demo', POLICY_MODE: 'shadow' }))).status, 200);
+  assert.equal((await run(post('/webhooks/stripe'), env)).status, 200);
+  assert.equal((await run(post('/demo'), makeEnv())).status, 403);
 });

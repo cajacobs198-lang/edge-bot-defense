@@ -7,6 +7,7 @@ import { defaultPolicy } from './policy.ts';
 
 export interface Env {
   POLICY_MODE?: string; // "shadow" | "enforce"
+  SILENT_LEAD_PATHS?: string; // comma-separated exact POST paths; opt-in
   KV: KVNamespace; // target_accounts list, reverse-IP cache, alert dedupe
   FUNNEL_LIMITER?: RateLimit; // Workers rate limiting binding
   TURNSTILE_SITE_KEY?: string;
@@ -162,7 +163,7 @@ async function parseForm(req: Request): Promise<ParsedForm | null> {
 
 // ---------- applying the decision ----------
 
-function forward(req: Request, d: Decision): Promise<Response> {
+function forward(req: Request, d: Decision, manualRedirect = false): Promise<Response> {
   const headers = new Headers(req.headers);
   // Never trust these from the client: strip, then set our own.
   for (const k of [...headers.keys()]) if (k.startsWith('x-edge-')) headers.delete(k);
@@ -177,7 +178,38 @@ function forward(req: Request, d: Decision): Promise<Response> {
     headers.set('x-edge-account-via', d.account.via);
   }
   headers.set('x-edge-reasons', d.reasons.join('; ').slice(0, 1000));
-  return fetch(new Request(req, { headers }));
+  return fetch(new Request(req, { headers, ...(manualRedirect ? { redirect: 'manual' as const } : {}) }));
+}
+
+// Opt in only for lead intake endpoints whose clients expect a JSON receipt.
+// Never apply to all conversion routes: signups and trials may need real results.
+function silentLeadEnabled(req: Request, stage: Stage, env: Env): boolean {
+  return env.POLICY_MODE === 'enforce' && stage === 'conversion' && req.method === 'POST' &&
+    (env.SILENT_LEAD_PATHS ?? '').split(',').map((p) => p.trim()).includes(new URL(req.url).pathname);
+}
+
+function leadReceipt(status: 202 | 503): Response {
+  return Response.json(
+    { message: status === 202 ? 'Submission received.' : 'Unable to process submission. Please try again later.' },
+    { status, headers: { 'cache-control': 'no-store' } },
+  );
+}
+
+async function silentLeadResponse(req: Request, d: Decision, ctx: ExecutionContext): Promise<Response> {
+  // Preserve the engine's block policy: high-confidence junk never hits the origin.
+  if (d.action === 'block') return leadReceipt(202);
+  // A quarantine still reaches the CRM, where the origin must route it to review.
+  // Do not claim receipt of a legitimate submission before the origin accepts it.
+  try {
+    const origin = await forward(req, d, true);
+    // Never expose origin bodies, headers, redirects or security classification.
+    if (origin.body) ctx.waitUntil(origin.body.cancel().catch(() => {}));
+    if (origin.ok) return leadReceipt(202);
+    console.error(JSON.stringify({ edge_lead_delivery_failed: true, status: origin.status }));
+  } catch {
+    console.error(JSON.stringify({ edge_lead_delivery_failed: true, reason: 'origin_fetch_failed' }));
+  }
+  return leadReceipt(503);
 }
 
 async function sendAlert(d: Decision, env: Env): Promise<void> {
@@ -257,6 +289,8 @@ export default {
     const d = decide(signals, policy);
     console.log(JSON.stringify({ edge_decision: d, ip, asn, ua: signals.userAgent }));
     ctx.waitUntil(sendAlert(d, env));
+
+    if (silentLeadEnabled(req, stage, env)) return silentLeadResponse(req, d, ctx);
 
     switch (d.action) {
       case 'challenge':

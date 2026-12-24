@@ -10,6 +10,9 @@ routes = [
 [vars]
 POLICY_MODE = "shadow"          # switch to "enforce" after tuning
 BLOCK_CONTACT = "sales@example.com"
+# Exact POST lead intake paths whose clients accept a JSON 202 receipt.
+# Opt in after configuring the origin and form UI (see README). Never include account creation.
+# SILENT_LEAD_PATHS = "/demo,/contact,/api/leads"
 
 # Target accounts, reverse-IP cache, alert dedupe.
 [[kv_namespaces]]
